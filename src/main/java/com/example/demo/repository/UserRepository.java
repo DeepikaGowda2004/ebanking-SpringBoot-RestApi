@@ -1,10 +1,12 @@
 package com.example.demo.repository;
 
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import com.example.demo.dto.BankingRole;
 import com.example.demo.entity.User;
 
 public interface UserRepository extends JpaRepository<User, Long> {
@@ -16,5 +18,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
 	User findByEmail(String email);
 
 	Optional<User> findByBankAccount_accountNumber(Long accountNumber);
+
+	List<User> findByRole(BankingRole user);
 
 }

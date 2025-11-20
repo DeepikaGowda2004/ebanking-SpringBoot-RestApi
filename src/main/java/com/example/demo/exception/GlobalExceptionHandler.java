@@ -54,5 +54,10 @@ public class GlobalExceptionHandler {
 	public ErrorDto handle(BadCredentialsException exception) {
 		return new ErrorDto("Invalid Password");
 	}
+	
+	@ExceptionHandler(PaymentFailedException.class)
+	public ResponseEntity<Object> handle(PaymentFailedException exception) {
+		return ResponseEntity.status(502).body(new ErrorDto(exception.getMessage()));
+	}
 
 }

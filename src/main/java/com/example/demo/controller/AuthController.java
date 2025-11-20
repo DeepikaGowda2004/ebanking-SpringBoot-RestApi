@@ -1,5 +1,6 @@
 package com.example.demo.controller;
 
+import com.example.demo.dto.LoginDto;
 import com.example.demo.dto.OtpDto;
 import com.example.demo.dto.ResetPasswordDto;
 import com.example.demo.dto.ResponseDto;
@@ -47,5 +48,10 @@ public class AuthController {
 	public ResponseEntity<ResponseDto> resetPassword(@RequestBody @Valid ResetPasswordDto dto) {
 		return userService.resetPassword(dto);
 	}
+	@PostMapping("/login")
+	public ResponseEntity<ResponseDto> login(@RequestBody @Valid LoginDto dto) {
+		return userService.login(dto);
+	}
+
 
 }

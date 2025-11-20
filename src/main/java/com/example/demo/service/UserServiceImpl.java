@@ -3,7 +3,10 @@ package com.example.demo.service;
 
 import java.security.Principal;
 import java.security.SecureRandom;
-
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -13,24 +16,33 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import com.example.demo.dto.BankBalanceDto;
 import com.example.demo.dto.BankingRole;
 import com.example.demo.dto.LoginDto;
 import com.example.demo.dto.OtpDto;
+import com.example.demo.dto.RazorpayDto;
 import com.example.demo.dto.ResetPasswordDto;
 import com.example.demo.dto.ResponseDto;
 import com.example.demo.dto.SavingAccountDto;
+import com.example.demo.dto.TransferDto;
 import com.example.demo.dto.UserDto;
+import com.example.demo.entity.BankTransactions;
 import com.example.demo.entity.SavingBankAccount;
 import com.example.demo.entity.User;
 import com.example.demo.exception.DataExistsException;
 import com.example.demo.exception.DataNotFoundException;
 import com.example.demo.exception.ExpiredException;
 import com.example.demo.exception.MissMatchException;
+import com.example.demo.exception.PaymentFailedException;
+import com.example.demo.mapper.SavingsBankMapper;
+import com.example.demo.mapper.UserMapper;
 import com.example.demo.repository.SavingAccountRepository;
 import com.example.demo.repository.UserRepository;
 import com.example.demo.util.JwtUtil;
 import com.example.demo.util.MessageSendingHelper;
+import com.example.demo.util.PaymentUtil;
 
+import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -45,6 +57,10 @@ public class UserServiceImpl implements UserService {
 	private final JwtUtil jwtUtil;
 	private final UserDetailsService userDetailsService;
 	private final SavingAccountRepository savingAccountRepository;
+	private final UserMapper userMapper;
+	private final SavingsBankMapper bankMapper;
+	private final PaymentUtil paymentUtil;
+
 	@Override
 	public ResponseEntity<ResponseDto> register(UserDto dto) {
 		if (redisService.fetchUserDto(dto.getEmail()) == null) {
@@ -71,9 +87,7 @@ public class UserServiceImpl implements UserService {
 		else {
 			if (otp == dto.getOtp()) {
 				UserDto userDto = redisService.fetchUserDto(dto.getEmail());
-				User user = new User(null, userDto.getName(), userDto.getEmail(), userDto.getMobile(), userDto.getDob(),
-						passwordEncoder.encode(userDto.getPassword()), BankingRole.valueOf(userDto.getRole()), null,
-						null, null);
+				User user = userMapper.toEntity(userDto);
 				userRepository.save(user);
 				redisService.deleteUserDto(dto.getEmail());
 				redisService.deleteUserOtp(dto.getEmail());
@@ -125,20 +139,23 @@ public class UserServiceImpl implements UserService {
 					User user = userRepository.findByEmail(dto.getEmail());
 					user.setPassword(passwordEncoder.encode(dto.getPassword()));
 					userRepository.save(user);
-
-					return ResponseEntity.status(200).body(new ResponseDto("Password Reset Success", dto.getEmail()));
+					redisService.deleteUserOtp(dto.getEmail());
+					return ResponseEntity.status(200)
+							.body(new ResponseDto("Password Reset Success", userMapper.toDto(user)));
 				}
 			}
 		}
 	}
-	
+
 	@Override
 	public ResponseEntity<ResponseDto> login(LoginDto dto) {
-	
 		authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(dto.getEmail(), dto.getPassword()));
 		UserDetails userDetails = userDetailsService.loadUserByUsername(dto.getEmail());
 		String token = jwtUtil.generateToken(userDetails);
-		return ResponseEntity.ok(new ResponseDto("Login Success", token));
+		LinkedHashMap<String, Object> map = new LinkedHashMap<String, Object>();
+		map.put("token", token);
+		map.put("user", userMapper.toDto(userRepository.findByEmail(dto.getEmail())));
+		return ResponseEntity.ok(new ResponseDto("Login Success", map));
 	}
 
 	@Override
@@ -162,9 +179,8 @@ public class UserServiceImpl implements UserService {
 				throw new DataExistsException("Account Still Pending for Verification Wait for some time");
 
 		} else {
-			SavingBankAccount bankAccount = new SavingBankAccount(null, accountDto.getAddress(), "EBNK000001",
-					accountDto.getFullName(), accountDto.getPan(), accountDto.getAadhar(), "EBANK-DEFAULT", 0.0, false,
-					false);
+			SavingBankAccount bankAccount = bankMapper.toEntity(accountDto);
+
 			savingAccountRepository.save(bankAccount);
 			user.setBankAccount(bankAccount);
 			userRepository.save(user);
@@ -173,14 +189,104 @@ public class UserServiceImpl implements UserService {
 		}
 	}
 
+	@Override
+	public ResponseEntity<ResponseDto> checkBalance(Principal principal) {
+		User user = getLoggedInUser(principal);
+		SavingBankAccount account = user.getBankAccount();
+		if (account == null)
+			throw new DataNotFoundException("No Bank Accounts FOund Linked with This User account");
+		else {
+			return ResponseEntity.ok(new ResponseDto("Account Found",
+					new BankBalanceDto(account.getAccountNumber(), account.getBalance())));
+		}
+	}
+
+	@Override
+	public ResponseEntity<ResponseDto> deposit(Principal principal, Map<String, Double> map) {
+		User user = getLoggedInUser(principal);
+		SavingBankAccount account = user.getBankAccount();
+		if (account == null)
+			throw new DataNotFoundException("No Bank Accounts FOund Linked with This User account");
+		else {
+			Double amount = map.get("amount");
+			RazorpayDto razorpayDto = paymentUtil.createOrder(amount);
+			return ResponseEntity.ok(new ResponseDto("Payment Initialized Complete Payment to Proceed", razorpayDto));
+		}
+	}
+
+	@Override
+	public ResponseEntity<ResponseDto> confirmPayment(Double amount, String razorpay_payment_id, Principal principal) {
+		User user = getLoggedInUser(principal);
+		SavingBankAccount account = user.getBankAccount();
+		if (account == null)
+			throw new DataNotFoundException("No Bank Accounts FOund Linked with This User account");
+		else {
+			List<BankTransactions> transactions = account.getBankTransactions();
+			if (transactions == null)
+				transactions = new LinkedList<BankTransactions>();
+			BankTransactions transaction = new BankTransactions(null, razorpay_payment_id, amount / 100, "DEPOSIT",
+					null, account.getBalance(), account.getBalance() + amount / 100);
+			transactions.add(transaction);
+			account.setBalance(account.getBalance() + amount / 100);
+			account.setBankTransactions(transactions);
+			savingAccountRepository.save(account);
+			return ResponseEntity.ok(new ResponseDto("Deposit Success", transaction));
+		}
+	}
+
+	@Override
+	@Transactional
+	public ResponseEntity<ResponseDto> transfer(Principal principal, TransferDto dto) {
+		User user = getLoggedInUser(principal);
+		SavingBankAccount fromAccount = user.getBankAccount();
+		SavingBankAccount toAccount = savingAccountRepository.findById(dto.getToAccountNumber())
+				.orElseThrow(() -> new DataNotFoundException("Invalid ToAccount Number"));
+		if (fromAccount == null)
+			throw new DataNotFoundException("No Bank Accounts Found Linked with This User account");
+		else {
+			if (!fromAccount.isActive() || fromAccount.isBlocked() || toAccount.isBlocked() || !toAccount.isActive())
+				throw new PaymentFailedException("Account is Not Active or Blocked Contact Admin");
+			else {
+				if (fromAccount.getBalance() < dto.getAmount())
+					throw new MissMatchException("Not Enough Balance in Your Account");
+				else {
+					List<BankTransactions> fromTransactions = fromAccount.getBankTransactions();
+					if (fromTransactions == null)
+						fromTransactions = new LinkedList<BankTransactions>();
+					BankTransactions fromTransaction = new BankTransactions(null, "", dto.getAmount(), "DEBIT", null,
+							fromAccount.getBalance(), fromAccount.getBalance() - dto.getAmount());
+					fromTransactions.add(fromTransaction);
+					fromAccount.setBalance(fromAccount.getBalance() - dto.getAmount());
+					fromAccount.setBankTransactions(fromTransactions);
+					savingAccountRepository.save(fromAccount);
+
+					List<BankTransactions> toTransactions = toAccount.getBankTransactions();
+					if (toTransactions == null)
+						toTransactions = new LinkedList<BankTransactions>();
+					BankTransactions toTransaction = new BankTransactions(null, "", dto.getAmount(), "CREDIT", null,
+							toAccount.getBalance(), toAccount.getBalance() + dto.getAmount());
+					toTransactions.add(toTransaction);
+					toAccount.setBalance(toAccount.getBalance() + dto.getAmount());
+
+					toAccount.setBankTransactions(toTransactions);
+					savingAccountRepository.save(toAccount);
+
+					return ResponseEntity.ok(new ResponseDto("Amount Transfered Success", dto));
+				}
+			}
+		}
+
+	}
+
 	private User getLoggedInUser(Principal principal) {
+		if (principal == null)
+			throw new DataNotFoundException("Not Logged in , Invalid Session");
 		String email = principal.getName();
 		User user = userRepository.findByEmail(email);
 		if (user == null)
-			throw new DataNotFoundException("Email Not Found in Database");
+			throw new DataNotFoundException("Not Logged in , Invalid Session");
 		else
 			return user;
 	}
 
 }
-

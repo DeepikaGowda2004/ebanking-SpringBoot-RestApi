@@ -1,11 +1,12 @@
 package com.example.demo.util;
 
-
 import java.security.Key;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
+
+import javax.crypto.SecretKey; 
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -62,7 +63,7 @@ public class JwtUtil {
 	}
 
 	private Claims extractAllClaims(String token) {
-		return Jwts.parser().setSigningKey(key).build().parseSignedClaims(token).getPayload();
+        // FIX: Replaced deprecated setSigningKey() with verifyWith()
+		return Jwts.parser().verifyWith((SecretKey) key).build().parseSignedClaims(token).getPayload();
 	}
-
 }
